@@ -51,8 +51,12 @@ unstapled/
 │   ├── settings.py    ScanSettings dataclass and validation
 │   ├── scanner.py     find, read the button, run a load
 │   ├── document.py    pages, order, rotation, document.json
-│   ├── library.py     folders, naming, where files go
+│   ├── library.py     folders, naming, where files go, working folders
 │   ├── export.py      PDF, PNG, JPG
+│   ├── blank.py       spot pages that look blank
+│   ├── session.py     one document from first load to saved
+│   ├── cli.py         command line for trying the engine
+│   ├── _guard.py      stops scanimage if the app dies
 │   └── ui/            the only code that imports PySide6
 └── tests/
     └── fake_bin/scanimage
@@ -82,7 +86,9 @@ Exact size: width comes first, as fed. Width 2 to 8.7 in, length 2 to 34 in.
 - **Load:** each press of the button makes its own document and saves it. For one receipt after another.
 - **Sheet:** each sheet in the feeder becomes its own document. For a pile of receipts fed all at once.
 
-In Load and Sheet modes, saving is automatic. A face-up load arrives backwards, so in Sheet mode wait for the load to end before numbering documents, and number them in stack order from the top.
+In Load and Sheet modes, saving is automatic when the load went cleanly. After a stall, a jam, a cancelled load or an odd number of sides, the document stays open and nothing is saved or deleted until the user clicks Finish. More loads can be added to it first.
+
+A face-up load arrives backwards, so in Sheet mode wait for the load to end before numbering documents, and number them in stack order from the top.
 
 **Each folder remembers its settings.** Picking Receipts brings back whatever was last used there, such as auto-crop, one document per load and no raw images. A new folder starts from the defaults. Store this in the app's config, not in the user's folders.
 
@@ -177,7 +183,16 @@ Documents/Unstapled/library/
 - If the app finds an unsaved working folder at startup, offer to recover it.
 - Only documents with raw images can be reopened. For others, open the file in the system's viewer.
 
-**`document.json`** holds a format version, the scan settings, and the pages in reading order. Each page has its raw file name, load number, front or back, and rotation in degrees. Save it after every page. Write it to a temporary file and then rename it, so a crash can't corrupt it.
+**`document.json`** holds a format version, the scan settings, and the pages in reading order. Each page has its raw file name, load number, sheet number, front or back, rotation in degrees, and whether the user kept or removed it as a blank. Save it after every page. Write it to a temporary file and then rename it, so a crash can't corrupt it.
+
+## Blank pages
+
+Before saving, look for pages that seem blank. If there are any, wait and show them, each with Keep or Remove, plus Remove all. Never remove one without asking.
+
+- Measure how much of the page differs from the color of the paper. Lean toward flagging too many, since the user decides.
+- The cutoff needs numbers from real blank and faint pages. `--measure` prints them.
+- Removing leaves the page out of the finished file. With raw images on, its raw image is still kept.
+- The answer is stored with the page in `document.json`, so recovery doesn't ask again.
 
 ## Saving
 
