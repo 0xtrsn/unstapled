@@ -14,17 +14,19 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from unstapled.settings import ROTATIONS, Loading, ScanSettings, Side
+from unstapled.settings import ROTATIONS, Loading, ScanSettings, Side, Sides
 
 FORMAT_VERSION = 1
 FILE_NAME = "document.json"
+_IMAGE = re.compile(r"(\d+)\.png")  # those still being written end in .part
 
 # These say how to save, not how to scan, so they can change after the first page.
-OPEN_SETTINGS = ("rotate", "turn_backs_opposite", "save_as", "keep_raw")
+OPEN_SETTINGS = ("rotate", "turn_backs_opposite", "save_as", "keep_raw", "pdf_quality")
 
 
 class DocumentError(Exception):
@@ -39,6 +41,12 @@ class ScannedSide:
     sheet: int  # position in the load, counting from 1 at the bottom of the stack
     side: Side
 
+    @classmethod
+    def arriving(cls, file: str, arrival: int, settings: ScanSettings) -> ScannedSide:
+        """Describe an image from its position in the load, counting from 0."""
+        per_sheet = 2 if settings.sides is Sides.BOTH else 1
+        return cls(file, arrival // per_sheet + 1, settings.side_at(arrival))
+
 
 @dataclass(frozen=True)
 class Page:
@@ -47,6 +55,7 @@ class Page:
     sheet: int
     side: Side
     rotation: int  # degrees clockwise, applied when saving
+    keep: bool | None = None  # the user's answer if it looked blank; None if not asked
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Page:
@@ -56,7 +65,15 @@ class Page:
             raise ValueError(f"bad image name {page.file!r}")
         if page.rotation not in ROTATIONS:
             raise ValueError(f"bad rotation {page.rotation!r}")
+        if page.keep not in (True, False, None):
+            raise ValueError(f"bad keep {page.keep!r}")
         return page
+
+
+def raw_images(directory: Path) -> list[tuple[int, str]]:
+    """Finished images and their numbers, in the order they were scanned."""
+    names = (path.name for path in directory.iterdir())
+    return sorted((int(m[1]), m[0]) for name in names if (m := _IMAGE.fullmatch(name)))
 
 
 class Document:
@@ -130,6 +147,29 @@ class Document:
         self.pages.insert(index, page)
         self.save()
         return index
+
+    @property
+    def kept_pages(self) -> list[Page]:
+        return [page for page in self.pages if page.keep is not False]
+
+    def set_keep(self, file: str, keep: bool) -> None:
+        """Record whether a page that looks blank goes in the finished file."""
+        self.pages = [replace(p, keep=keep) if p.file == file else p for p in self.pages]
+        self.save()
+
+    def add_unlisted(self) -> int:
+        """Add images that arrived just before a crash, before they could be listed.
+
+        They are taken to continue the last load. That is a guess if the crash came
+        at the very start of a load, so tell the user to check where they landed.
+        """
+        listed = {page.file for page in self.pages}
+        missing = [name for _, name in raw_images(self.directory) if name not in listed]
+        load = max(1, self.next_load() - 1)
+        for name in missing:
+            arrival = sum(page.load == load for page in self.pages)
+            self.add_side(ScannedSide.arriving(name, arrival, self.settings), load)
+        return len(missing)
 
     def change_settings(self, new: ScanSettings) -> None:
         """Change settings. Once there are pages, only the ones used for saving can change."""

@@ -46,6 +46,11 @@ class NewDocument(StrEnum):
     SHEET = "sheet"
 
 
+class PdfQuality(StrEnum):
+    SMALLER = "smaller"  # JPG pages
+    LOSSLESS = "lossless"
+
+
 class Side(StrEnum):
     """A side of a sheet as a reader sees it, not which sensor scanned it."""
 
@@ -87,6 +92,7 @@ class ScanSettings:
     save_as: SaveAs = SaveAs.PDF
     new_document: NewDocument = NewDocument.STACK
     keep_raw: bool = False
+    pdf_quality: PdfQuality | None = None  # None means decide from keep_raw
 
     def __post_init__(self) -> None:
         for name, value, allowed in (
@@ -116,6 +122,15 @@ class ScanSettings:
             return (360 - self.rotate) % 360
         return self.rotate
 
+    @property
+    def smaller_pdf(self) -> bool:
+        """Whether PDF pages are stored as JPG. Black and white always stays 1 bit."""
+        if self.color is Color.BLACK_AND_WHITE:
+            return False
+        if self.pdf_quality is None:
+            return not self.keep_raw
+        return self.pdf_quality is PdfQuality.SMALLER
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
@@ -132,6 +147,8 @@ class ScanSettings:
         ):
             if name in values:
                 values[name] = kind(values[name])
+        if values.get("pdf_quality") is not None:
+            values["pdf_quality"] = PdfQuality(values["pdf_quality"])
         if values.get("exact_size") is not None:
             values["exact_size"] = ExactSize(**values["exact_size"])
         return cls(**values)

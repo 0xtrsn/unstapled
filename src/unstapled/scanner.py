@@ -24,7 +24,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import IO
 
-from unstapled.document import ScannedSide
+from unstapled.document import ScannedSide, raw_images
 from unstapled.settings import Color, Loading, ScanSettings, Sides
 
 log = logging.getLogger(__name__)
@@ -44,7 +44,6 @@ _DEVICE = re.compile(r"^device .(fujitsu:[^']*)'", re.MULTILINE)
 _BUTTON = re.compile(r"--scan\[=\(yes\|no\)\] \[(yes|no)\]")
 _PAPER = re.compile(r"--page-loaded\[=\(yes\|no\)\] \[(yes|no)\]")
 _OPEN_FAILED = re.compile(r"^scanimage: open of device .* failed", re.MULTILINE)
-_IMAGE = re.compile(r"(\d+)\.png")
 
 
 class ScannerError(Exception):
@@ -290,20 +289,17 @@ class _Load:
         self.sides: list[ScannedSide] = []
         # Count from the images on disk, not the document's pages: scanimage
         # overwrites, and an image must survive even if nothing lists it.
-        self.last_number = max((number for number, _ in self._images()), default=0)
-
-    def _images(self) -> list[tuple[int, str]]:
-        """Finished images. Those still being written end in .part and don't match."""
-        names = (path.name for path in self.directory.iterdir())
-        return sorted((int(m[1]), m[0]) for name in names if (m := _IMAGE.fullmatch(name)))
+        self.last_number = max((number for number, _ in raw_images(self.directory)), default=0)
 
     def _collect(self) -> bool:
         """Report images that have appeared since last time. True if there were any."""
-        new = [(number, name) for number, name in self._images() if number > self.last_number]
-        per_sheet = 2 if self.settings.sides is Sides.BOTH else 1
+        new = [
+            (number, name)
+            for number, name in raw_images(self.directory)
+            if number > self.last_number
+        ]
         for number, name in new:
-            arrival = len(self.sides)
-            side = ScannedSide(name, arrival // per_sheet + 1, self.settings.side_at(arrival))
+            side = ScannedSide.arriving(name, len(self.sides), self.settings)
             self.last_number = number
             self.sides.append(side)
             self.on_side(side)
