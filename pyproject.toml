@@ -1,0 +1,33 @@
+# Copyright (C) 2026 0xtrsn
+# SPDX-License-Identifier: GPL-3.0-or-later
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "unstapled"
+version = "0.1.0.dev0"
+description = "Scan stacks of paper on a Fujitsu ScanSnap iX500"
+requires-python = ">=3.11"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+extend-exclude = ["legacy"]
+# The fake scanner has no .py ending, so ruff has to be told about it.
+extend-include = ["tests/fake_bin/scanimage"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "ANN"]
