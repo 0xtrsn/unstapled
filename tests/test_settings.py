@@ -57,6 +57,8 @@ def test_survives_json() -> None:
     )
     assert ScanSettings.from_dict(json.loads(json.dumps(settings.to_dict()))) == settings
     assert ScanSettings.from_dict({}) == ScanSettings()
+    auto_crop = ScanSettings(exact_size=None)
+    assert ScanSettings.from_dict(json.loads(json.dumps(auto_crop.to_dict()))) == auto_crop
 
 
 @pytest.mark.parametrize(

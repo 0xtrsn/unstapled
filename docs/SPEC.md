@@ -68,7 +68,7 @@ unstapled/
 |---|---|---|
 | Color | color, gray, black and white | color |
 | Sides | both, one | both |
-| Page size | auto-crop, or exact width x length | auto-crop |
+| Page size | exact width x length, or auto-crop | exact, 8.5 x 11 in |
 | Longest sheet (auto-crop only) | 355, 460 or 860 mm (14, 18 or 34 in) | 355 |
 | Resolution | 150, 300, 600 dpi | 300 |
 | Loading | face up, face down | face up |
@@ -77,6 +77,8 @@ unstapled/
 | Save as | PDF, PNG, JPG | PDF |
 | New document for each | stack, load, sheet | stack |
 | Keep raw images | on, off | off |
+
+Auto-crop isn't the default because it can trim white paper short (see Scanner facts). Say so where it's chosen. With an exact size, anything longer than the size is cut off, so say that too.
 
 Exact size: width comes first, as fed. Width 2 to 8.7 in, length 2 to 34 in.
 
@@ -90,7 +92,7 @@ In Load and Sheet modes, saving is automatic when the load went cleanly. After a
 
 A face-up load arrives backwards, so in Sheet mode wait for the load to end before numbering documents, and number them in stack order from the top.
 
-**Each folder remembers its settings.** Picking Receipts brings back whatever was last used there, such as auto-crop, one document per load and no raw images. A new folder starts from the defaults. Store this in the app's config, not in the user's folders.
+**Each folder remembers its settings.** Picking Receipts brings back whatever was last used there, such as one document per load and no raw images. A new folder starts from the defaults. Store this in the app's config, not in the user's folders.
 
 Scan to PNG internally in every mode, so pages stay lossless until export. If 600 dpi color PNG proves too slow on real hardware, raise it rather than switching silently.
 
@@ -119,6 +121,8 @@ These come from testing the prototype and from other iX500 users. `legacy/scanbo
 - With both sides on, an odd number of sides means a sheet was probably cut short. Warn.
 
 **Page size**
+- Auto-crop trims white paper unpredictably. In two loads of white letter sheets, 11 of 12 images came out short, one at 4.15 in long, cut right at the ink. The likely cause, not confirmed, is white paper against a white background.
+- To try as safer automatic sizing: `--ald=yes` without `--swcrop`, and `--bgcolor Black` with `--swcrop=yes`. The scanner lists both options.
 - Exact: `--page-width W --page-height H -x W -y H`, no `--swcrop`.
 - Auto: `--page-height LONGEST -y LONGEST --swcrop=yes`.
 - Longer than 355 mm: add `--buffermode=On`, and for auto-crop also `--ald=yes`.
@@ -141,7 +145,7 @@ These come from testing the prototype and from other iX500 users. `legacy/scanbo
 - Read it with `scanimage -d DEVICE -A` and look for `--scan[=(yes|no)] [yes]`. `--page-loaded` in the same output says whether paper is in the feeder.
 - Poll about every 0.3 seconds. If several reads in a row fail, tell the user the scanner can't be reached.
 
-**Tested so far:** two-sided scans of 17 x 6.3 inch sheets on a real iX500. **Not confirmed on hardware:** the button, auto-crop hangs, black and white, one-sided source choice, and the prototype's built-in rotation.
+**Tested so far:** two-sided scans of 17 x 6.3 inch sheets on a real iX500. With the new engine: finding the scanner, and page order for one two-sided load face up and one face down. **Not confirmed on hardware:** the button (though `-A` lists it as expected), auto-crop hangs, black and white, one-sided source choice, and the prototype's built-in rotation.
 
 ## Where files go
 

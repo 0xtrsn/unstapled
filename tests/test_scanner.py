@@ -93,9 +93,16 @@ AUTO = "--page-height 355 -y 355 --swcrop=yes"
 @pytest.mark.parametrize(
     ("size", "expected"),
     [
-        ({}, AUTO),
-        ({"longest_sheet": 460}, f"{AUTO.replace('355', '460')} --buffermode=On --ald=yes"),
-        ({"longest_sheet": 860}, f"{AUTO.replace('355', '860')} --buffermode=On --ald=yes"),
+        ({}, "--page-width 215.9 --page-height 279.4 -x 215.9 -y 279.4"),
+        ({"exact_size": None}, AUTO),
+        (
+            {"exact_size": None, "longest_sheet": 460},
+            f"{AUTO.replace('355', '460')} --buffermode=On --ald=yes",
+        ),
+        (
+            {"exact_size": None, "longest_sheet": 860},
+            f"{AUTO.replace('355', '860')} --buffermode=On --ald=yes",
+        ),
         (
             {"exact_size": ExactSize(139.7, 215.9)},
             "--page-width 139.7 --page-height 215.9 -x 139.7 -y 215.9",
@@ -394,6 +401,19 @@ def test_cli_scan(fake: FakeScanner, tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert "page 1: 0004.png (front, turn 90 clockwise when saving)" in result.stdout
     assert reading_order(Document.open(tmp_path / "doc")) == [1, 2, 3, 4]
+
+
+def test_cli_page_size(fake: FakeScanner, tmp_path: Path) -> None:
+    for name, options, warning in (
+        ("letter", [], "past 11 inches"),
+        ("legal", ["--size", "8.5x14"], "past 14 inches"),
+        ("auto", ["--auto-crop", "--longest", "460"], "can trim white paper"),
+    ):
+        fake.set(sheets=[[1, 2]])
+        assert warning in cli("--scan", str(tmp_path / name), *options, typed="\nd\n").stdout
+        size = Document.open(tmp_path / name).settings.exact_size
+        assert (size is None) == (name == "auto")
+    assert cli("--scan", str(tmp_path / "bad"), "--longest", "460").returncode == 2
 
 
 def test_cli_leaves_nothing_after_an_empty_scan(fake: FakeScanner, tmp_path: Path) -> None:

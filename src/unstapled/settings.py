@@ -77,13 +77,17 @@ class ExactSize:
                 )
 
 
+LETTER = ExactSize(8.5 * MM_PER_INCH, 11 * MM_PER_INCH)
+
+
 @dataclass(frozen=True)
 class ScanSettings:
     """One set of choices. Frozen, so a worker thread can't see it change mid-load."""
 
     color: Color = Color.COLOR
     sides: Sides = Sides.BOTH
-    exact_size: ExactSize | None = None  # None means auto-crop
+    # None means auto-crop. That isn't the default because it trims white paper short.
+    exact_size: ExactSize | None = LETTER
     longest_sheet: int = 355  # used by auto-crop only
     resolution: int = 300
     loading: Loading = Loading.FACE_UP

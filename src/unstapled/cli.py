@@ -25,6 +25,7 @@ from unstapled.library import Library, WorkArea, check_name
 from unstapled.scanner import Scanner, ScannerError, ScannerLock, find_scanners
 from unstapled.session import BlanksFound, Session
 from unstapled.settings import (
+    LETTER,
     LONGEST_SHEETS,
     MM_PER_INCH,
     RESOLUTIONS,
@@ -72,8 +73,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--one-side", action="store_true")
     parser.add_argument("--face-down", action="store_true")
     parser.add_argument("--dpi", type=int, choices=RESOLUTIONS, default=300)
-    parser.add_argument("--size", type=_size, metavar="WxL", help="inches, instead of auto-crop")
-    parser.add_argument("--longest", type=int, choices=LONGEST_SHEETS, default=355, help="mm")
+    size = parser.add_mutually_exclusive_group()
+    size.add_argument("--size", type=_size, metavar="WxL", default=LETTER, help="default 8.5x11 in")
+    size.add_argument("--auto-crop", action="store_true", help="may trim white paper too short")
+    parser.add_argument("--longest", type=int, choices=LONGEST_SHEETS, help="mm, for --auto-crop")
     parser.add_argument("--rotate", type=int, choices=ROTATIONS, default=0)
     parser.add_argument("--verbose", action="store_true", help="show scanimage's own output")
     return parser
@@ -120,11 +123,13 @@ def _run_loads(scanner: Scanner, document: Document, button: bool) -> None:
 
 
 def _settings(args: argparse.Namespace) -> ScanSettings:
+    if args.longest and not args.auto_crop:
+        raise ValueError("--longest only works with --auto-crop. Otherwise use --size.")
     return ScanSettings(
         color=Color(args.color),
         sides=Sides.ONE if args.one_side else Sides.BOTH,
-        exact_size=args.size,
-        longest_sheet=args.longest,
+        exact_size=None if args.auto_crop else args.size,
+        longest_sheet=args.longest or LONGEST_SHEETS[0],
         resolution=args.dpi,
         loading=Loading.FACE_DOWN if args.face_down else Loading.FACE_UP,
         rotate=args.rotate,
@@ -242,6 +247,11 @@ def main() -> int:
         if args.measure:
             _measure(args.measure, args.dpi)
             return 0
+        if (args.scan or args.save) and args.auto_crop:
+            print("Auto-crop can trim white paper too short. Check pages before discarding paper.")
+        elif args.scan or args.save:
+            inches = args.size.length / MM_PER_INCH
+            print(f"Anything past {inches:g} inches long is cut off. Use --size for longer sheets.")
         with ScannerLock():
             session = None
             if library:
