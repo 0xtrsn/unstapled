@@ -6,7 +6,8 @@
 $FAKE_SCANNER is a folder. state.json in it describes the scanner (see STATE in
 conftest.py), and calls.jsonl gets a line for each run. Sheets are fed from the bottom of
 the stack, underside first, so tests of page order exercise the real reasoning.
-Each image is a flat gray whose level is the page number printed on the paper.
+Each image is a flat gray whose level gives the page number printed on the paper, with
+a black block in the top left corner of the upright page. Blank pages have no block.
 """
 
 import fcntl
@@ -33,14 +34,42 @@ def chunk(kind: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
 
-def png(level: int) -> bytes:
-    width, height = 4, 6
-    rows = (b"\0" + bytes([level]) * width) * height
-    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+def upright(page: int, blank: bool) -> list[list[int]]:
+    """Rows of gray levels, 40 wide and 60 high."""
+    paper = 255 if option("--mode") == "Lineart" else 100 + 10 * page
+    rows = [[paper] * 40 for _ in range(60)]
+    if not blank:
+        for row in rows[4:16]:
+            row[4:16] = [0] * 12
+    return rows
+
+
+def turned(rows: list[list[int]], degrees: int) -> list[list[int]]:
+    """Turn clockwise."""
+    for _ in range(degrees // 90):
+        rows = [list(row) for row in zip(*rows[::-1], strict=True)]
+    return rows
+
+
+def png(rows: list[list[int]]) -> bytes:
+    mode, dpi = option("--mode"), int(option("--resolution"))
+    depth, kind = {"Color": (8, 2), "Gray": (8, 0), "Lineart": (1, 0)}[mode]
+    data = b""
+    for row in rows:
+        if mode == "Color":
+            line = bytes(level for level in row for _ in range(3))
+        elif mode == "Gray":
+            line = bytes(row)
+        else:
+            bits = "".join("1" if level > 127 else "0" for level in row)
+            line = bytes(int(bits[i : i + 8].ljust(8, "0"), 2) for i in range(0, len(bits), 8))
+        data += b"\0" + line
+    per_meter = round(dpi / 0.0254)
     return (
         b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", header)
-        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", len(rows[0]), len(rows), depth, kind, 0, 0, 0))
+        + chunk(b"pHYs", struct.pack(">IIB", per_meter, per_meter, 1))
+        + chunk(b"IDAT", zlib.compress(data))
         + chunk(b"IEND", b"")
     )
 
@@ -91,7 +120,11 @@ def scan(state: dict) -> None:
     for i, page in enumerate(pages):
         path = Path(option("--batch") % (first + i))
         part = Path(f"{path}.part")
-        image = png(page)
+        # Fed sideways, the two sides of a sheet turn in opposite directions, because
+        # the same edge goes in first. Odd pages are fronts.
+        needed = state["needs_turn"] if page % 2 else -state["needs_turn"] % 360
+        rows = turned(upright(page, page in state["blank"]), -needed % 360)
+        image = png(rows)
         part.write_bytes(image[:20])
         if i == state["hang_after"]:
             time.sleep(600)
