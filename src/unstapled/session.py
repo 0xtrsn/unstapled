@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from unstapled.blank import looks_blank
+from unstapled.convert import Converter
 from unstapled.document import Document, Page, ScannedSide
 from unstapled.export import SaveError
 from unstapled.library import Library, WorkArea
@@ -71,7 +72,8 @@ class Session:
     ) -> LoadReport:
         """Scan one load, then save if the mode says to and nothing went wrong.
 
-        `on_page` gets each new page and its place in reading order.
+        `on_page` gets each new page and its place in reading order. The page's file may
+        be replaced by a PNG of the same number at any moment until this returns.
         """
         if self.document is None:
             self.document = self.work.start(self._settings)
@@ -85,11 +87,13 @@ class Session:
         def add(side: ScannedSide) -> None:
             index = document.add_side(side, load)
             on_page(document.pages[index], index)
+            converter.add(side.file)
 
         try:
-            result = scanner.run_load(
-                document.settings, document.directory, add, should_stop, **options
-            )
+            with Converter(document) as converter:
+                result = scanner.run_load(
+                    document.settings, document.directory, add, should_stop, **options
+                )
         except BaseException:
             self.held = True
             raise
@@ -171,6 +175,9 @@ class Session:
         if self.document is not None:
             raise ValueError("Finish the open document first.")
         added = document.add_unlisted()
+        with Converter(document) as converter:
+            for page in document.pages:
+                converter.add(page.file)
         self.document = document
         self._settings = document.settings
         self._blank = {}

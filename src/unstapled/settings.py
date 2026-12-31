@@ -46,6 +46,12 @@ class NewDocument(StrEnum):
     SHEET = "sheet"
 
 
+class PageSize(StrEnum):
+    EXACT = "exact"
+    AUTO_LENGTH = "auto_length"  # the scanner senses where the paper ends
+    AUTO_CROP = "auto_crop"  # the driver looks for edges, and trims white paper short
+
+
 class PdfQuality(StrEnum):
     SMALLER = "smaller"  # JPG pages
     LOSSLESS = "lossless"
@@ -86,9 +92,9 @@ class ScanSettings:
 
     color: Color = Color.COLOR
     sides: Sides = Sides.BOTH
-    # None means auto-crop. That isn't the default because it trims white paper short.
-    exact_size: ExactSize | None = LETTER
-    longest_sheet: int = 355  # used by auto-crop only
+    page_size: PageSize = PageSize.EXACT
+    exact_size: ExactSize = LETTER  # used by EXACT only
+    longest_sheet: int = 355  # used by the automatic sizes only
     resolution: int = 300
     loading: Loading = Loading.FACE_UP
     rotate: int = 0  # degrees clockwise
@@ -145,6 +151,7 @@ class ScanSettings:
         for name, kind in (
             ("color", Color),
             ("sides", Sides),
+            ("page_size", PageSize),
             ("loading", Loading),
             ("save_as", SaveAs),
             ("new_document", NewDocument),
@@ -153,6 +160,10 @@ class ScanSettings:
                 values[name] = kind(values[name])
         if values.get("pdf_quality") is not None:
             values["pdf_quality"] = PdfQuality(values["pdf_quality"])
-        if values.get("exact_size") is not None:
+        if "exact_size" in values and values["exact_size"] is None:
+            # Written before page_size existed, when no size meant auto-crop.
+            del values["exact_size"]
+            values.setdefault("page_size", PageSize.AUTO_CROP)
+        if "exact_size" in values:
             values["exact_size"] = ExactSize(**values["exact_size"])
         return cls(**values)

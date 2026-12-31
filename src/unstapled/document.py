@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A document being scanned: its raw images, and document.json describing them.
 
-Raw images are named in the order they arrived and are never renamed or edited.
+Raw images are numbered in the order they arrived, and their pixels never change.
+They arrive as TIFF and are repacked as PNG; see convert.py.
 Reading order is the order of `pages`, so putting pages right costs one small
 file write instead of renaming images, and a crash can't leave it half done.
 
@@ -15,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -23,7 +25,7 @@ from unstapled.settings import ROTATIONS, Loading, ScanSettings, Side, Sides
 
 FORMAT_VERSION = 1
 FILE_NAME = "document.json"
-_IMAGE = re.compile(r"(\d+)\.png")  # those still being written end in .part
+_IMAGE = re.compile(r"(\d+)\.(?:png|tiff)")  # those still being written end in .part
 
 # These say how to save, not how to scan, so they can change after the first page.
 OPEN_SETTINGS = ("rotate", "turn_backs_opposite", "save_as", "keep_raw", "pdf_quality")
@@ -71,9 +73,12 @@ class Page:
 
 
 def raw_images(directory: Path) -> list[tuple[int, str]]:
-    """Finished images and their numbers, in the order they were scanned."""
+    """Finished images and their numbers, in the order they were scanned.
+
+    A crash can leave an image as both PNG and TIFF. They match, so either will do.
+    """
     names = (path.name for path in directory.iterdir())
-    return sorted((int(m[1]), m[0]) for name in names if (m := _IMAGE.fullmatch(name)))
+    return sorted({int(m[1]): m[0] for name in names if (m := _IMAGE.fullmatch(name))}.items())
 
 
 class Document:
@@ -81,6 +86,8 @@ class Document:
         self.directory = directory
         self.settings = settings
         self.pages = pages
+        # Pages are added by the scanning thread while others repack earlier ones.
+        self._lock = threading.RLock()
 
     @classmethod
     def create(cls, directory: Path, settings: ScanSettings) -> Document:
@@ -141,12 +148,19 @@ class Document:
             side=scanned.side,
             rotation=self.settings.rotation_for(scanned.side),
         )
-        index = len(self.pages)
-        if self.settings.loading is Loading.FACE_UP:
-            index = next((i for i, p in enumerate(self.pages) if p.load == load), index)
-        self.pages.insert(index, page)
-        self.save()
-        return index
+        with self._lock:
+            index = len(self.pages)
+            if self.settings.loading is Loading.FACE_UP:
+                index = next((i for i, p in enumerate(self.pages) if p.load == load), index)
+            self.pages.insert(index, page)
+            self.save()
+            return index
+
+    def replace_file(self, old: str, new: str) -> None:
+        """Point pages at another copy of the same image."""
+        with self._lock:
+            self.pages = [replace(p, file=new) if p.file == old else p for p in self.pages]
+            self.save()
 
     @property
     def kept_pages(self) -> list[Page]:
@@ -154,8 +168,9 @@ class Document:
 
     def set_keep(self, file: str, keep: bool) -> None:
         """Record whether a page that looks blank goes in the finished file."""
-        self.pages = [replace(p, keep=keep) if p.file == file else p for p in self.pages]
-        self.save()
+        with self._lock:
+            self.pages = [replace(p, keep=keep) if p.file == file else p for p in self.pages]
+            self.save()
 
     def add_unlisted(self) -> int:
         """Add images that arrived just before a crash, before they could be listed.
@@ -163,8 +178,9 @@ class Document:
         They are taken to continue the last load. That is a guess if the crash came
         at the very start of a load, so tell the user to check where they landed.
         """
-        listed = {page.file for page in self.pages}
-        missing = [name for _, name in raw_images(self.directory) if name not in listed]
+        listed = {Path(page.file).stem for page in self.pages}
+        images = [name for _, name in raw_images(self.directory)]
+        missing = [name for name in images if Path(name).stem not in listed]
         load = max(1, self.next_load() - 1)
         for name in missing:
             arrival = sum(page.load == load for page in self.pages)
@@ -173,15 +189,16 @@ class Document:
 
     def change_settings(self, new: ScanSettings) -> None:
         """Change settings. Once there are pages, only the ones used for saving can change."""
-        if self.pages:
-            unlocked = {name: getattr(new, name) for name in OPEN_SETTINGS}
-            if replace(self.settings, **unlocked) != new:
-                raise ValueError("Scan settings can't change after the first page.")
-            turned = (new.rotate, new.turn_backs_opposite) != (
-                self.settings.rotate,
-                self.settings.turn_backs_opposite,
-            )
-            if turned:
-                self.pages = [replace(p, rotation=new.rotation_for(p.side)) for p in self.pages]
-        self.settings = new
-        self.save()
+        with self._lock:
+            if self.pages:
+                unlocked = {name: getattr(new, name) for name in OPEN_SETTINGS}
+                if replace(self.settings, **unlocked) != new:
+                    raise ValueError("Scan settings can't change after the first page.")
+                turned = (new.rotate, new.turn_backs_opposite) != (
+                    self.settings.rotate,
+                    self.settings.turn_backs_opposite,
+                )
+                if turned:
+                    self.pages = [replace(p, rotation=new.rotation_for(p.side)) for p in self.pages]
+            self.settings = new
+            self.save()

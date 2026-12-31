@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 from unstapled.blank import BLANK_BELOW, marked_share
+from unstapled.convert import Converter
 from unstapled.document import FILE_NAME, Document, DocumentError, ScannedSide
 from unstapled.export import SaveError
 from unstapled.library import Library, WorkArea, check_name
@@ -34,6 +35,7 @@ from unstapled.settings import (
     ExactSize,
     Loading,
     NewDocument,
+    PageSize,
     PdfQuality,
     SaveAs,
     ScanSettings,
@@ -75,8 +77,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--dpi", type=int, choices=RESOLUTIONS, default=300)
     size = parser.add_mutually_exclusive_group()
     size.add_argument("--size", type=_size, metavar="WxL", default=LETTER, help="default 8.5x11 in")
+    size.add_argument("--auto-length", action="store_true", help="sense where the paper ends")
     size.add_argument("--auto-crop", action="store_true", help="may trim white paper too short")
-    parser.add_argument("--longest", type=int, choices=LONGEST_SHEETS, help="mm, for --auto-crop")
+    parser.add_argument(
+        "--longest", type=int, choices=LONGEST_SHEETS, help="mm, for the automatic sizes"
+    )
     parser.add_argument("--rotate", type=int, choices=ROTATIONS, default=0)
     parser.add_argument("--verbose", action="store_true", help="show scanimage's own output")
     return parser
@@ -113,22 +118,30 @@ def _run_loads(scanner: Scanner, document: Document, button: bool) -> None:
 
         def add(side: ScannedSide, load: int = load) -> None:
             document.add_side(side, load)
-            print(f"  {side.file}: sheet {side.sheet}, {side.side}")
+            converter.add(side.file)
+            print(f"  {Path(side.file).stem}: sheet {side.sheet}, {side.side}")
 
         print("Scanning...")
-        result = scanner.run_load(document.settings, document.directory, add)
+        with Converter(document) as converter:
+            result = scanner.run_load(document.settings, document.directory, add)
         for message in result.messages:
             print(message)
         print(f"{len(result.sides)} sides this load, {len(document.pages)} in all.")
 
 
 def _settings(args: argparse.Namespace) -> ScanSettings:
-    if args.longest and not args.auto_crop:
-        raise ValueError("--longest only works with --auto-crop. Otherwise use --size.")
+    page_size = PageSize.EXACT
+    if args.auto_length:
+        page_size = PageSize.AUTO_LENGTH
+    elif args.auto_crop:
+        page_size = PageSize.AUTO_CROP
+    elif args.longest:
+        raise ValueError("--longest is for --auto-length and --auto-crop. Otherwise use --size.")
     return ScanSettings(
         color=Color(args.color),
         sides=Sides.ONE if args.one_side else Sides.BOTH,
-        exact_size=None if args.auto_crop else args.size,
+        page_size=page_size,
+        exact_size=args.size,
         longest_sheet=args.longest or LONGEST_SHEETS[0],
         resolution=args.dpi,
         loading=Loading.FACE_DOWN if args.face_down else Loading.FACE_UP,
@@ -138,6 +151,17 @@ def _settings(args: argparse.Namespace) -> ScanSettings:
         keep_raw=args.keep_raw,
         pdf_quality=PdfQuality(args.quality) if args.quality else None,
     )
+
+
+def _warn_about_size(settings: ScanSettings) -> None:
+    if settings.page_size is PageSize.EXACT:
+        length, option = settings.exact_size.length, "--size"
+    else:
+        length, option = settings.longest_sheet, "--longest"
+    inches = round(length / MM_PER_INCH, 1)
+    print(f"Anything past {inches:g} inches long is cut off. Use {option} for longer sheets.")
+    if settings.page_size is PageSize.AUTO_CROP:
+        print("Auto-crop can trim white paper too short. Check pages before discarding paper.")
 
 
 def _finish(session: Session) -> None:
@@ -172,7 +196,9 @@ def _save(device: str, session: Session, button: bool) -> None:
     try:
         while _wait_for_load(scanner, button):
             print("Scanning...")
-            report = session.run_load(scanner, lambda page, index: print(f"  {page.file}"))
+            report = session.run_load(
+                scanner, lambda page, index: print(f"  {Path(page.file).stem}")
+            )
             for message in report.result.messages:
                 print(message)
             _say_saved(report.saved)
@@ -247,11 +273,8 @@ def main() -> int:
         if args.measure:
             _measure(args.measure, args.dpi)
             return 0
-        if (args.scan or args.save) and args.auto_crop:
-            print("Auto-crop can trim white paper too short. Check pages before discarding paper.")
-        elif args.scan or args.save:
-            inches = args.size.length / MM_PER_INCH
-            print(f"Anything past {inches:g} inches long is cut off. Use --size for longer sheets.")
+        if args.scan or args.save:
+            _warn_about_size(settings)
         with ScannerLock():
             session = None
             if library:

@@ -63,8 +63,9 @@ def write(
     return folder if len(pages) > 1 else written[0]
 
 
-def _dpi(image: Image.Image, settings: ScanSettings) -> tuple[float, float]:
-    return image.info.get("dpi", (settings.resolution, settings.resolution))
+def image_dpi(image: Image.Image, settings: ScanSettings) -> tuple[float, float]:
+    x, y = image.info.get("dpi", (settings.resolution, settings.resolution))
+    return float(x), float(y)  # TIFF gives fractions
 
 
 def _refuse_alpha(image: Image.Image, path: Path) -> None:
@@ -76,11 +77,11 @@ def _refuse_alpha(image: Image.Image, path: Path) -> None:
 
 
 def _write_image(source: Path, target: Path, rotation: int, settings: ScanSettings) -> None:
-    if settings.save_as is SaveAs.PNG and not rotation:
+    if settings.save_as is SaveAs.PNG and not rotation and source.suffix == ".png":
         shutil.copyfile(source, target)
         return
     with Image.open(source) as image:
-        dpi = _dpi(image, settings)
+        dpi = image_dpi(image, settings)
         turned = image.transpose(_TURN[rotation]) if rotation else image
         if settings.save_as is SaveAs.JPG:
             _refuse_alpha(image, source)
@@ -115,15 +116,19 @@ def _write_pdf(
 def _write_pdf_page(source: Path, part: Path, rotation: int, settings: ScanSettings) -> None:
     with Image.open(source) as image:
         _refuse_alpha(image, source)
-        x_dpi, y_dpi = _dpi(image, settings)
+        x_dpi, y_dpi = image_dpi(image, settings)
         if settings.smaller_pdf:
             source = part.with_suffix(".jpg")
             image.save(source, quality=PDF_JPG_QUALITY, dpi=(x_dpi, y_dpi))
+        elif source.suffix != ".png":
+            # A page that never got converted. PNG goes into a PDF as it is.
+            source = part.with_suffix(".png")
+            image.save(source, dpi=(x_dpi, y_dpi))
     # img2pdf assumes 96 dpi when an image doesn't say, so it is always told.
     layout = img2pdf.get_fixed_dpi_layout_fun((x_dpi, y_dpi))
     with part.open("wb") as file:
         img2pdf.convert(str(source), layout_fun=layout, outputstream=file)
-    if settings.smaller_pdf:
+    if source.parent == part.parent:  # a temporary copy made above
         source.unlink()
     if rotation:
         # Turning the page, not the image, costs nothing in quality.

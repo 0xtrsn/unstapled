@@ -24,7 +24,7 @@ from unstapled.scanner import (
     find_scanners,
     scan_arguments,
 )
-from unstapled.settings import Color, ExactSize, Loading, ScanSettings, Sides
+from unstapled.settings import Color, ExactSize, Loading, PageSize, ScanSettings, Sides
 
 
 def wait_until(check: Callable[[], object], seconds: float = 10) -> None:
@@ -94,14 +94,19 @@ AUTO = "--page-height 355 -y 355 --swcrop=yes"
     ("size", "expected"),
     [
         ({}, "--page-width 215.9 --page-height 279.4 -x 215.9 -y 279.4"),
-        ({"exact_size": None}, AUTO),
+        ({"page_size": PageSize.AUTO_CROP}, AUTO),
         (
-            {"exact_size": None, "longest_sheet": 460},
+            {"page_size": PageSize.AUTO_CROP, "longest_sheet": 460},
             f"{AUTO.replace('355', '460')} --buffermode=On --ald=yes",
         ),
         (
-            {"exact_size": None, "longest_sheet": 860},
+            {"page_size": PageSize.AUTO_CROP, "longest_sheet": 860},
             f"{AUTO.replace('355', '860')} --buffermode=On --ald=yes",
+        ),
+        ({"page_size": PageSize.AUTO_LENGTH}, "--page-height 355 -y 355 --ald=yes"),
+        (
+            {"page_size": PageSize.AUTO_LENGTH, "longest_sheet": 860},
+            "--page-height 860 -y 860 --buffermode=On --ald=yes",
         ),
         (
             {"exact_size": ExactSize(139.7, 215.9)},
@@ -134,7 +139,7 @@ def test_arguments(
     assert scan_arguments(DEVICE, settings, 7) == [
         *("-d", DEVICE, "--source", source, "--mode", mode, "--resolution", str(resolution)),
         *expected.split(),
-        *("--format=png", "--batch=%04d.png", "--batch-start=7"),
+        *("--format=tiff", "--batch=%04d.tiff", "--batch-start=7"),
     ]
 
 
@@ -185,7 +190,7 @@ def test_never_writes_over_an_image_the_document_forgot(fake: FakeScanner, tmp_p
     fake.set(sheets=[[1, 2]])
     scan(document)
     assert orphan.read_bytes() == b"scanned just before a crash"
-    assert sorted(p.file for p in document.pages) == ["0004.png", "0005.png"]
+    assert sorted(p.file for p in document.pages) == ["0004.tiff", "0005.tiff"]
 
 
 # Things going wrong
@@ -262,7 +267,7 @@ def test_scanner_is_released_if_a_page_cant_be_recorded(fake: FakeScanner, tmp_p
     with pytest.raises(OSError):
         Scanner(DEVICE).run_load(ScanSettings(), tmp_path, full)
     assert not fake.running()
-    assert (tmp_path / "0001.png").exists()
+    assert (tmp_path / "0001.tiff").exists()
 
 
 # The button
@@ -348,7 +353,7 @@ def test_nothing_survives_the_app(
     assert app.stdin
     app.stdin.write(b"\n")
     app.stdin.flush()
-    wait_until(lambda: (folder / "0001.png").exists())
+    wait_until(lambda: list(folder.glob("0001.*")))
     wait_until(lambda: len(Document.open(folder).pages) == 1)
     assert fake.running()
     os.kill(app.pid, how)
@@ -365,7 +370,7 @@ def test_scanimage_dies_if_the_guard_is_killed(fake: FakeScanner, tmp_path: Path
         target=lambda: results.append(Scanner(DEVICE).run_load(ScanSettings(), tmp_path))
     )
     worker.start()
-    wait_until(lambda: (tmp_path / "0001.png").exists())
+    wait_until(lambda: (tmp_path / "0001.tiff").exists())
     (pid,) = fake.running()
     guard = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
     os.kill(guard, signal.SIGKILL)
@@ -407,12 +412,13 @@ def test_cli_page_size(fake: FakeScanner, tmp_path: Path) -> None:
     for name, options, warning in (
         ("letter", [], "past 11 inches"),
         ("legal", ["--size", "8.5x14"], "past 14 inches"),
-        ("auto", ["--auto-crop", "--longest", "460"], "can trim white paper"),
+        ("auto_length", ["--auto-length"], "past 14 inches"),
+        ("auto_crop", ["--auto-crop", "--longest", "460"], "can trim white paper"),
     ):
         fake.set(sheets=[[1, 2]])
         assert warning in cli("--scan", str(tmp_path / name), *options, typed="\nd\n").stdout
-        size = Document.open(tmp_path / name).settings.exact_size
-        assert (size is None) == (name == "auto")
+        page_size = Document.open(tmp_path / name).settings.page_size
+        assert page_size == (name if name.startswith("auto") else "exact")
     assert cli("--scan", str(tmp_path / "bad"), "--longest", "460").returncode == 2
 
 

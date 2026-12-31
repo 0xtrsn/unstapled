@@ -6,7 +6,7 @@
 $FAKE_SCANNER is a folder. state.json in it describes the scanner (see STATE in
 conftest.py), and calls.jsonl gets a line for each run. Sheets are fed from the bottom of
 the stack, underside first, so tests of page order exercise the real reasoning.
-Each image is a flat gray whose level gives the page number printed on the paper, with
+Each image is a TIFF, a flat gray whose level gives the page number printed on the paper, with
 a black block in the top left corner of the upright page. Blank pages have no block.
 """
 
@@ -17,7 +17,6 @@ import signal
 import struct
 import sys
 import time
-import zlib
 from pathlib import Path
 
 HOME = Path(os.environ["FAKE_SCANNER"])
@@ -28,10 +27,6 @@ DEVICE = "fujitsu:ScanSnap iX500:000000"
 def fail(message: str, code: int) -> None:
     print(f"scanimage: {message}", file=sys.stderr)
     sys.exit(code)
-
-
-def chunk(kind: bytes, data: bytes) -> bytes:
-    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
 
 def upright(page: int, blank: bool) -> list[list[int]]:
@@ -51,27 +46,42 @@ def turned(rows: list[list[int]], degrees: int) -> list[list[int]]:
     return rows
 
 
-def png(rows: list[list[int]]) -> bytes:
+def tiff(rows: list[list[int]]) -> bytes:
     mode, dpi = option("--mode"), int(option("--resolution"))
-    depth, kind = {"Color": (8, 2), "Gray": (8, 0), "Lineart": (1, 0)}[mode]
     data = b""
     for row in rows:
         if mode == "Color":
-            line = bytes(level for level in row for _ in range(3))
+            data += bytes(level for level in row for _ in range(3))
         elif mode == "Gray":
-            line = bytes(row)
-        else:
-            bits = "".join("1" if level > 127 else "0" for level in row)
-            line = bytes(int(bits[i : i + 8].ljust(8, "0"), 2) for i in range(0, len(bits), 8))
-        data += b"\0" + line
-    per_meter = round(dpi / 0.0254)
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", struct.pack(">IIBBBBB", len(rows[0]), len(rows), depth, kind, 0, 0, 0))
-        + chunk(b"pHYs", struct.pack(">IIB", per_meter, per_meter, 1))
-        + chunk(b"IDAT", zlib.compress(data))
-        + chunk(b"IEND", b"")
-    )
+            data += bytes(row)
+        else:  # 1 is black
+            bits = "".join("0" if level > 127 else "1" for level in row)
+            data += bytes(int(bits[i : i + 8].ljust(8, "0"), 2) for i in range(0, len(bits), 8))
+    samples = 3 if mode == "Color" else 1
+    depth = 1 if mode == "Lineart" else 8
+    photometric = {"Color": 2, "Gray": 1, "Lineart": 0}[mode]
+    # The header, then values too big for a tag, then the tags, then the pixels.
+    extra = struct.pack("<HHHII", depth, depth, depth, dpi, 1)
+    start = 8 + len(extra)
+    pixels = start + 2 + 12 * 12 + 4
+    short, long, fraction = 3, 4, 5
+    tags = [
+        (256, long, 1, len(rows[0])),
+        (257, long, 1, len(rows)),
+        (258, short, samples, 8 if samples == 3 else depth),
+        (259, short, 1, 1),
+        (262, short, 1, photometric),
+        (273, long, 1, pixels),
+        (277, short, 1, samples),
+        (278, long, 1, len(rows)),
+        (279, long, 1, len(data)),
+        (282, fraction, 1, 14),
+        (283, fraction, 1, 14),
+        (296, short, 1, 2),
+    ]
+    table = b"".join(struct.pack("<HHII", *tag) for tag in tags)
+    count = struct.pack("<H", len(tags))
+    return b"II*\0" + struct.pack("<I", start) + extra + count + table + bytes(4) + data
 
 
 def option(name: str) -> str:
@@ -117,6 +127,8 @@ def scan(state: dict) -> None:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     print("scanimage: rounded value of br-x from 140 to 139.99", file=sys.stderr)
     first = int(option("--batch-start"))
+    if option("--format") == "png" and "--ald=yes" in sys.argv:
+        os.abort()  # as scanimage 1.4.0 does
     for i, page in enumerate(pages):
         path = Path(option("--batch") % (first + i))
         part = Path(f"{path}.part")
@@ -124,7 +136,7 @@ def scan(state: dict) -> None:
         # the same edge goes in first. Odd pages are fronts.
         needed = state["needs_turn"] if page % 2 else -state["needs_turn"] % 360
         rows = turned(upright(page, page in state["blank"]), -needed % 360)
-        image = png(rows)
+        image = tiff(rows)
         part.write_bytes(image[:20])
         if i == state["hang_after"]:
             time.sleep(600)

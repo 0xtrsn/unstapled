@@ -254,7 +254,7 @@ def test_cli_recovers_after_being_killed(fake: FakeScanner, tmp_path: Path) -> N
     app.stdin.write(b"\n")
     app.stdin.flush()
     deadline = time.monotonic() + 10
-    while len(list((tmp_path / "cache").rglob("*.png"))) < 2:
+    while len({p.stem for p in (tmp_path / "cache").rglob("0*") if p.suffix != ".part"}) < 2:
         assert time.monotonic() < deadline
         time.sleep(0.02)
     os.kill(app.pid, signal.SIGKILL)

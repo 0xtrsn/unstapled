@@ -13,6 +13,7 @@ from PIL import Image
 from conftest import DEVICE, FakeScanner, is_upright, pdf_pages, printed_page
 from unstapled import export
 from unstapled import library as library_module
+from unstapled.convert import convert
 from unstapled.document import Document, ScannedSide
 from unstapled.export import SaveError
 from unstapled.library import Library, WorkArea, check_name
@@ -28,11 +29,15 @@ def scan(
     settings: ScanSettings,
     sheets: list[list[int]],
     needs_turn: int = 0,
+    converted: bool = True,
 ) -> Document:
     document = WorkArea(work).start(settings)
     fake.set(sheets=sheets, needs_turn=needs_turn)
     add = lambda side: document.add_side(side, 1)  # noqa: E731
     Scanner(DEVICE).run_load(settings, document.directory, add)
+    if converted:
+        for page in list(document.pages):
+            convert(document, page.file)
     return document
 
 
@@ -361,3 +366,27 @@ def test_images_that_beat_the_crash_are_added_back(fake: FakeScanner, tmp_path: 
     assert damaged.add_unlisted() == 1
     assert damaged.pages == document.pages
     assert damaged.add_unlisted() == 0
+
+
+@pytest.mark.parametrize("save_as", [SaveAs.PDF, SaveAs.PNG, SaveAs.JPG])
+@pytest.mark.parametrize("rotate", [0, 90])
+@pytest.mark.parametrize("keep_raw", [False, True])
+def test_pages_left_as_tiff_save_the_same(
+    fake: FakeScanner,
+    tmp_path: Path,
+    library: Library,
+    save_as: SaveAs,
+    rotate: int,
+    keep_raw: bool,
+) -> None:
+    settings = ScanSettings(save_as=save_as, rotate=rotate, keep_raw=keep_raw)
+    document = scan(fake, tmp_path / "work", settings, [[1, 2]], rotate, converted=False)
+    assert document.pages[0].file.endswith(".tiff")
+    (path,) = library.save(document, name="Doc")
+    if save_as is SaveAs.PDF:
+        pages = pdf_pages(path)
+    else:
+        pages = [Image.open(file) for file in sorted(path.iterdir())]
+        assert {page.format for page in pages} == {"JPEG" if save_as is SaveAs.JPG else "PNG"}
+    assert [printed_page(page) for page in pages] == [1, 2]
+    assert all(is_upright(page) for page in pages)

@@ -25,7 +25,7 @@ from types import TracebackType
 from typing import IO
 
 from unstapled.document import ScannedSide, raw_images
-from unstapled.settings import Color, Loading, ScanSettings, Sides
+from unstapled.settings import Color, Loading, PageSize, ScanSettings, Sides
 
 log = logging.getLogger(__name__)
 
@@ -155,22 +155,27 @@ def scan_arguments(device: str, settings: ScanSettings, first_number: int) -> li
     arguments = ["-d", device, "--source", source]
     arguments += ["--mode", SANE_COLOR[settings.color], "--resolution", str(settings.resolution)]
 
-    if settings.exact_size is not None:
+    if settings.page_size is PageSize.EXACT:
         width, length = _mm(settings.exact_size.width), _mm(settings.exact_size.length)
         arguments += ["--page-width", width, "--page-height", length, "-x", width, "-y", length]
         long_sheet = settings.exact_size.length > NORMAL_LENGTH
     else:
         length = str(settings.longest_sheet)
-        arguments += ["--page-height", length, "-y", length, "--swcrop=yes"]
+        arguments += ["--page-height", length, "-y", length]
+        if settings.page_size is PageSize.AUTO_CROP:
+            arguments.append("--swcrop=yes")
         long_sheet = settings.longest_sheet > NORMAL_LENGTH
     if long_sheet:
         arguments.append("--buffermode=On")  # hold the page in the scanner's memory
-        if settings.exact_size is None:
-            arguments.append("--ald=yes")  # stop at the end of the paper
+    if settings.page_size is PageSize.AUTO_LENGTH or (
+        settings.page_size is PageSize.AUTO_CROP and long_sheet
+    ):
+        arguments.append("--ald=yes")  # stop at the end of the paper
 
+    # TIFF, not PNG: scanimage 1.4.0 crashes on PNG with --ald, and is slow without it.
     # The name is relative because scanimage treats it as a printf pattern: a % in
     # the folder's own path would be misread.
-    return [*arguments, "--format=png", "--batch=%04d.png", f"--batch-start={first_number}"]
+    return [*arguments, "--format=tiff", "--batch=%04d.tiff", f"--batch-start={first_number}"]
 
 
 @dataclass(frozen=True)

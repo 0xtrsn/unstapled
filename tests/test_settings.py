@@ -10,6 +10,7 @@ from unstapled.settings import (
     ExactSize,
     Loading,
     NewDocument,
+    PageSize,
     SaveAs,
     ScanSettings,
     Side,
@@ -48,6 +49,7 @@ def test_survives_json() -> None:
     settings = ScanSettings(
         color=Color.GRAY,
         sides=Sides.ONE,
+        page_size=PageSize.AUTO_LENGTH,
         exact_size=ExactSize(160.02, 431.8),
         loading=Loading.FACE_DOWN,
         rotate=90,
@@ -57,8 +59,10 @@ def test_survives_json() -> None:
     )
     assert ScanSettings.from_dict(json.loads(json.dumps(settings.to_dict()))) == settings
     assert ScanSettings.from_dict({}) == ScanSettings()
-    auto_crop = ScanSettings(exact_size=None)
-    assert ScanSettings.from_dict(json.loads(json.dumps(auto_crop.to_dict()))) == auto_crop
+    # Files from before page_size existed.
+    assert ScanSettings.from_dict({"exact_size": None}).page_size is PageSize.AUTO_CROP
+    legal = {"exact_size": {"width": 215.9, "length": 355.6}}
+    assert ScanSettings.from_dict(legal) == ScanSettings(exact_size=ExactSize(215.9, 355.6))
 
 
 @pytest.mark.parametrize(

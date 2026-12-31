@@ -52,6 +52,7 @@ unstapled/
 │   ├── scanner.py     find, read the button, run a load
 │   ├── document.py    pages, order, rotation, document.json
 │   ├── library.py     folders, naming, where files go, working folders
+│   ├── convert.py     TIFF from the scanner to PNG, in the background
 │   ├── export.py      PDF, PNG, JPG
 │   ├── blank.py       spot pages that look blank
 │   ├── session.py     one document from first load to saved
@@ -68,8 +69,8 @@ unstapled/
 |---|---|---|
 | Color | color, gray, black and white | color |
 | Sides | both, one | both |
-| Page size | exact width x length, or auto-crop | exact, 8.5 x 11 in |
-| Longest sheet (auto-crop only) | 355, 460 or 860 mm (14, 18 or 34 in) | 355 |
+| Page size | exact width x length, auto-length, or auto-crop | exact, 8.5 x 11 in |
+| Longest sheet (automatic sizes only) | 355, 460 or 860 mm (14, 18 or 34 in) | 355 |
 | Resolution | 150, 300, 600 dpi | 300 |
 | Loading | face up, face down | face up |
 | Rotate | 0, 90, 180, 270 clockwise | 0 |
@@ -94,7 +95,7 @@ A face-up load arrives backwards, so in Sheet mode wait for the load to end befo
 
 **Each folder remembers its settings.** Picking Receipts brings back whatever was last used there, such as one document per load and no raw images. A new folder starts from the defaults. Store this in the app's config, not in the user's folders.
 
-Scan to PNG internally in every mode, so pages stay lossless until export. If 600 dpi color PNG proves too slow on real hardware, raise it rather than switching silently.
+Scan to TIFF in every mode, then repack each page as PNG on other threads while the feeder runs. Both are lossless. `scanimage`'s own PNG output slows the feeder and crashes with `--ald`. Delete a TIFF only after its PNG is checked pixel by pixel and listed in `document.json`. If converting fails, keep the TIFF and carry on.
 
 ## Scanner facts
 
@@ -122,7 +123,9 @@ These come from testing the prototype and from other iX500 users. `legacy/scanbo
 
 **Page size**
 - Auto-crop trims white paper unpredictably. In two loads of white letter sheets, 11 of 12 images came out short, one at 4.15 in long, cut right at the ink. The likely cause, not confirmed, is white paper against a white background.
-- To try as safer automatic sizing: `--ald=yes` without `--swcrop`, and `--bgcolor Black` with `--swcrop=yes`. The scanner lists both options.
+- `--bgcolor Black` is listed but ignored: the area past the paper stays light gray, and auto-crop still trims.
+- Auto-length: `--page-height LONGEST -y LONGEST --ald=yes`, no `--swcrop`. It ran without trouble on the scanner, but the lengths it gives haven't been checked. It doesn't sense width.
+- `scanimage` 1.4.0 aborts with `--ald` and `--format=png` together. It writes the pixels without passing them through the PNG library. TIFF works.
 - Exact: `--page-width W --page-height H -x W -y H`, no `--swcrop`.
 - Auto: `--page-height LONGEST -y LONGEST --swcrop=yes`.
 - Longer than 355 mm: add `--buffermode=On`, and for auto-crop also `--ald=yes`.
