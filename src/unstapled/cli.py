@@ -3,7 +3,10 @@
 """A small command line for trying the engine on a real scanner.
 
 python -m unstapled.scanner --list
-python -m unstapled.scanner --scan FOLDER
+python -m unstapled.scanner --scan FOLDER      raw images only
+python -m unstapled.scanner --save LIBRARY     finished documents, filed
+python -m unstapled.scanner --recover LIBRARY  save scans a crash left behind
+python -m unstapled.scanner --measure IMAGE... how blank each image looks
 """
 
 from __future__ import annotations
@@ -15,8 +18,12 @@ import select
 import sys
 from pathlib import Path
 
+from unstapled.blank import BLANK_BELOW, marked_share
 from unstapled.document import FILE_NAME, Document, DocumentError, ScannedSide
+from unstapled.export import SaveError
+from unstapled.library import Library, WorkArea, check_name
 from unstapled.scanner import Scanner, ScannerError, ScannerLock, find_scanners
+from unstapled.session import BlanksFound, Session
 from unstapled.settings import (
     LONGEST_SHEETS,
     MM_PER_INCH,
@@ -25,6 +32,9 @@ from unstapled.settings import (
     Color,
     ExactSize,
     Loading,
+    NewDocument,
+    PdfQuality,
+    SaveAs,
     ScanSettings,
     Sides,
 )
@@ -48,6 +58,15 @@ def _parser() -> argparse.ArgumentParser:
     action.add_argument(
         "--scan", metavar="FOLDER", type=Path, help="scan into a new folder, one load or more"
     )
+    action.add_argument("--save", metavar="LIBRARY", type=Path, help="scan, save and file")
+    action.add_argument("--recover", metavar="LIBRARY", type=Path, help="save unsaved scans")
+    action.add_argument("--measure", metavar="IMAGE", type=Path, nargs="+")
+    parser.add_argument("--folder", help="folder in the library, such as Receipts")
+    parser.add_argument("--name", default="", help="leave out to use the date")
+    parser.add_argument("--each", choices=[n.value for n in NewDocument], default="stack")
+    parser.add_argument("--save-as", choices=[s.value for s in SaveAs], default="pdf")
+    parser.add_argument("--keep-raw", action="store_true")
+    parser.add_argument("--quality", choices=[q.value for q in PdfQuality])
     parser.add_argument("--button", action="store_true", help="start loads from its button")
     parser.add_argument("--color", choices=[c.value for c in Color], default=Color.COLOR)
     parser.add_argument("--one-side", action="store_true")
@@ -100,8 +119,8 @@ def _run_loads(scanner: Scanner, document: Document, button: bool) -> None:
         print(f"{len(result.sides)} sides this load, {len(document.pages)} in all.")
 
 
-def _scan(device: str, args: argparse.Namespace) -> None:
-    settings = ScanSettings(
+def _settings(args: argparse.Namespace) -> ScanSettings:
+    return ScanSettings(
         color=Color(args.color),
         sides=Sides.ONE if args.one_side else Sides.BOTH,
         exact_size=args.size,
@@ -109,7 +128,86 @@ def _scan(device: str, args: argparse.Namespace) -> None:
         resolution=args.dpi,
         loading=Loading.FACE_DOWN if args.face_down else Loading.FACE_UP,
         rotate=args.rotate,
+        save_as=SaveAs(args.save_as),
+        new_document=NewDocument(args.each),
+        keep_raw=args.keep_raw,
+        pdf_quality=PdfQuality(args.quality) if args.quality else None,
     )
+
+
+def _finish(session: Session) -> None:
+    """Save, asking about blanks first."""
+    assert session.document is not None
+    directory = session.document.directory
+    try:
+        try:
+            saved = session.finish()
+        except BlanksFound as found:
+            print(f"{len(found.pages)} pages look blank. They are in {directory}")
+            for page in found.pages:
+                prompt = f"  {page.file} (sheet {page.sheet}, {page.side}). Remove it? [y/N] "
+                session.decide(page, keep=input(prompt).strip().lower() != "y")
+            saved = session.finish()
+    except SaveError as error:
+        print(error)
+        return
+    _say_saved(saved)
+
+
+def _say_saved(saved: list[Path]) -> None:
+    for path in saved:
+        print(f"Saved {path}")
+
+
+def _save(device: str, session: Session, button: bool) -> None:
+    scanner = Scanner(device)
+    waiting = len(session.work.unsaved())
+    if waiting:
+        print(f"{waiting} earlier scans were never saved. Use --recover to save them.")
+    try:
+        while _wait_for_load(scanner, button):
+            print("Scanning...")
+            report = session.run_load(scanner, lambda page, index: print(f"  {page.file}"))
+            for message in report.result.messages:
+                print(message)
+            _say_saved(report.saved)
+            if report.error:
+                print(report.error)
+            if report.blanks:
+                _finish(session)
+            elif session.held:
+                print("Not saved yet. Scan more into this document, or finish to save it.")
+        if session.document is not None:
+            _finish(session)
+    except (KeyboardInterrupt, EOFError):
+        if session.document is not None:
+            print("\nStopped without saving. Use --recover to save these pages.")
+
+
+def _recover(session: Session) -> None:
+    found = session.work.unsaved()
+    if not found:
+        print("Nothing to recover.")
+    for unsaved in found:
+        if unsaved.document is None:
+            print(f"{unsaved.problem}\nIts images are in {unsaved.directory}")
+            continue
+        added = session.recover(unsaved.document)
+        if added:
+            print(f"{added} pages weren't listed yet. Check where they landed.")
+        _finish(session)
+        session.document = None  # if it couldn't be saved, leave it for next time
+
+
+def _measure(paths: list[Path], dpi: int) -> None:
+    for path in paths:
+        share = marked_share(path, dpi)
+        verdict = "looks blank" if share < BLANK_BELOW else "has something on it"
+        print(f"{path.name}: {share:.4%} marked, {verdict}")
+
+
+def _scan(device: str, args: argparse.Namespace) -> None:
+    settings = _settings(args)
     document = Document.create(args.scan, settings)
     try:
         _run_loads(Scanner(device), document, args.button)
@@ -128,12 +226,30 @@ def _scan(device: str, args: argparse.Namespace) -> None:
 
 
 def main() -> int:
-    args = _parser().parse_args()
+    parser = _parser()
+    args = parser.parse_args()
+    library = args.save or args.recover
+    try:
+        settings = _settings(args)
+        for name in filter(None, (args.folder, args.name)):
+            check_name(name)
+    except ValueError as error:
+        parser.error(str(error))
     logging.basicConfig(
         level=logging.INFO if args.verbose else logging.ERROR, format="[%(message)s]"
     )
     try:
+        if args.measure:
+            _measure(args.measure, args.dpi)
+            return 0
         with ScannerLock():
+            session = None
+            if library:
+                session = Session(Library(library), WorkArea(), settings)
+                session.folder, session.name = args.folder, args.name
+            if args.recover and session:
+                _recover(session)
+                return 0
             print("Looking for the scanner...", file=sys.stderr)
             devices = find_scanners()
             if not devices:
@@ -142,6 +258,8 @@ def main() -> int:
                 )
             if args.list:
                 print("\n".join(devices))
+            elif session:
+                _save(devices[0], session, args.button)
             else:
                 print(f"Using {devices[0]}")
                 _scan(devices[0], args)

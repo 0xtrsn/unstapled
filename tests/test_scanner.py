@@ -405,6 +405,7 @@ def test_cli_leaves_nothing_after_an_empty_scan(fake: FakeScanner, tmp_path: Pat
 def test_engine_never_needs_qt() -> None:
     code = (
         "import sys; sys.modules['PySide6'] = None\n"
-        "import unstapled.settings, unstapled.document, unstapled.scanner, unstapled.cli"
+        "import unstapled.settings, unstapled.document, unstapled.scanner\n"
+        "import unstapled.session, unstapled.cli"
     )
     subprocess.run([sys.executable, "-c", code], check=True)

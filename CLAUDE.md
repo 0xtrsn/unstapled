@@ -37,7 +37,8 @@ python3 -m venv .venv && . .venv/bin/activate
 pip install -e '.[dev]'
 unstapled            # run the app (from milestone 3, when there is a window)
 python -m unstapled.scanner --list         # find the scanner
-python -m unstapled.scanner --scan FOLDER  # scan from the terminal; --help for options
+python -m unstapled.scanner --scan FOLDER  # raw images only; --help for options
+python -m unstapled.scanner --save LIBRARY # scan, save and file
 pytest               # tests, using the fake scanner
 ruff check . && ruff format --check .
 ```
