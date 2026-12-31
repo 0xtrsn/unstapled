@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+# Copyright (C) 2026 0xtrsn
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Stands in for the real scanimage. It models the paper, not the expected answer.
+
+$FAKE_SCANNER is a folder. state.json in it describes the scanner (see STATE in
+conftest.py), and calls.jsonl gets a line for each run. Sheets are fed from the bottom of
+the stack, underside first, so tests of page order exercise the real reasoning.
+Each image is a flat gray whose level is the page number printed on the paper.
+"""
+
+import fcntl
+import json
+import os
+import signal
+import struct
+import sys
+import time
+import zlib
+from pathlib import Path
+
+HOME = Path(os.environ["FAKE_SCANNER"])
+STATE = HOME / "state.json"
+DEVICE = "fujitsu:ScanSnap iX500:000000"
+
+
+def fail(message: str, code: int) -> None:
+    print(f"scanimage: {message}", file=sys.stderr)
+    sys.exit(code)
+
+
+def chunk(kind: bytes, data: bytes) -> bytes:
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+
+def png(level: int) -> bytes:
+    width, height = 4, 6
+    rows = (b"\0" + bytes([level]) * width) * height
+    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
+
+
+def option(name: str) -> str:
+    """The value of `--name value` or `--name=value`."""
+    for i, argument in enumerate(sys.argv):
+        if argument == name:
+            return sys.argv[i + 1]
+        if argument.startswith(name + "="):
+            return argument.split("=", 1)[1]
+    raise SystemExit(f"fake scanimage: missing {name}")
+
+
+def list_devices(state: dict) -> None:
+    fast = "SANE_CONFIG_DIR" in os.environ
+    if fast:
+        config = Path(os.environ["SANE_CONFIG_DIR"], "dll.conf").read_text()
+        assert config.split() == ["fujitsu"], config
+    else:
+        print("<html><body>Printer status: device `ready'</body></html>")
+        print("device `v4l:/dev/video0' is a Noname Example Webcam virtual device")
+        print("device `escl:http://printer.invalid:80' is a Example Printer flatbed scanner")
+    if state["found_by"] == "any" or (state["found_by"] == "full" and not fast):
+        print(f"device `{DEVICE}' is a FUJITSU ScanSnap iX500 scanner")
+
+
+def feed(sheets: list, face_up: bool, source: str) -> list[int]:
+    """Printed page numbers in the order the sensors see them."""
+    # Page 1 is on top of a face-up stack and at the bottom of a face-down one.
+    bottom_first = sheets[::-1] if face_up else sheets
+    seen = []
+    for front, back in bottom_first:
+        under, upper = (back, front) if face_up else (front, back)
+        seen += {"ADF Duplex": [under, upper], "ADF Front": [under], "ADF Back": [upper]}[source]
+    return seen
+
+
+def scan(state: dict) -> None:
+    pages = feed(state["sheets"], state["face_up"], option("--source"))
+    if not pages:
+        fail("sane_start: Document feeder out of documents", 7)
+    STATE.write_text(json.dumps({**state, "sheets": []}))
+    if state["ignore_terminate"]:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    print("scanimage: rounded value of br-x from 140 to 139.99", file=sys.stderr)
+    first = int(option("--batch-start"))
+    for i, page in enumerate(pages):
+        path = Path(option("--batch") % (first + i))
+        part = Path(f"{path}.part")
+        image = png(page)
+        part.write_bytes(image[:20])
+        if i == state["hang_after"]:
+            time.sleep(600)
+        if i == state["jam_after"]:
+            fail("sane_start: Document feeder jammed", 6)
+        if i == state["cut_short_after"]:
+            part.unlink()
+            break
+        time.sleep(state["seconds_per_side"])
+        part.write_bytes(image)
+        part.rename(path)
+    fail("sane_start: Document feeder out of documents", 7)
+
+
+def main() -> None:
+    state = json.loads(STATE.read_text())
+    with (HOME / "calls.jsonl").open("a") as calls:
+        calls.write(json.dumps({"pid": os.getpid(), "arguments": sys.argv[1:]}) + "\n")
+    if "-L" in sys.argv:
+        list_devices(state)
+        return
+
+    # Without -d the real one may open a webcam.
+    assert option("-d") == DEVICE
+    # Like the real scanner, only one process can have it open.
+    lock = (HOME / "lock").open("w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fail(f"open of device {DEVICE} failed: Invalid argument", 1)
+    if state["fail_opens"]:
+        state["fail_opens"] -= 1
+        STATE.write_text(json.dumps(state))
+        fail(f"open of device {DEVICE} failed: Invalid argument", 1)
+
+    if "-A" in sys.argv:
+        # Each read uses up one entry, and the last one repeats.
+        pressed = state["button"][0]
+        if len(state["button"]) > 1:
+            STATE.write_text(json.dumps({**state, "button": state["button"][1:]}))
+        print(f"    --page-loaded[=(yes|no)] [{'yes' if state['sheets'] else 'no'}] [hardware]")
+        print(f"    --scan[=(yes|no)] [{'yes' if pressed else 'no'}] [hardware]")
+        return
+    scan(state)
+
+
+main()
