@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+# Copyright (C) 2026 0xtrsn
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Stands in for the real scanimage. It models the paper, not the expected answer.
+
+$FAKE_SCANNER is a folder. state.json in it describes the scanner (see STATE in
+conftest.py), and calls.jsonl gets a line for each run. Sheets are fed from the bottom of
+the stack, underside first, so tests of page order exercise the real reasoning.
+Each image is a TIFF, a flat gray whose level gives the page number printed on the paper, with
+a black block in the top left corner of the upright page. Blank pages have no block.
+"""
+
+import fcntl
+import json
+import os
+import signal
+import struct
+import sys
+import time
+from pathlib import Path
+
+HOME = Path(os.environ["FAKE_SCANNER"])
+STATE = HOME / "state.json"
+DEVICE = "fujitsu:ScanSnap iX500:000000"
+
+
+def fail(message: str, code: int) -> None:
+    print(f"scanimage: {message}", file=sys.stderr)
+    sys.exit(code)
+
+
+def upright(page: int, blank: bool) -> list[list[int]]:
+    """Rows of gray levels, 40 wide and 60 high."""
+    paper = 255 if option("--mode") == "Lineart" else 100 + 10 * page
+    rows = [[paper] * 40 for _ in range(60)]
+    if not blank:
+        for row in rows[4:16]:
+            row[4:16] = [0] * 12
+    return rows
+
+
+def turned(rows: list[list[int]], degrees: int) -> list[list[int]]:
+    """Turn clockwise."""
+    for _ in range(degrees // 90):
+        rows = [list(row) for row in zip(*rows[::-1], strict=True)]
+    return rows
+
+
+def tiff(rows: list[list[int]]) -> bytes:
+    mode, dpi = option("--mode"), int(option("--resolution"))
+    data = b""
+    for row in rows:
+        if mode == "Color":
+            data += bytes(level for level in row for _ in range(3))
+        elif mode == "Gray":
+            data += bytes(row)
+        else:  # 1 is black
+            bits = "".join("0" if level > 127 else "1" for level in row)
+            data += bytes(int(bits[i : i + 8].ljust(8, "0"), 2) for i in range(0, len(bits), 8))
+    samples = 3 if mode == "Color" else 1
+    depth = 1 if mode == "Lineart" else 8
+    photometric = {"Color": 2, "Gray": 1, "Lineart": 0}[mode]
+    # The header, then values too big for a tag, then the tags, then the pixels.
+    extra = struct.pack("<HHHII", depth, depth, depth, dpi, 1)
+    start = 8 + len(extra)
+    pixels = start + 2 + 12 * 12 + 4
+    short, long, fraction = 3, 4, 5
+    tags = [
+        (256, long, 1, len(rows[0])),
+        (257, long, 1, len(rows)),
+        (258, short, samples, 8 if samples == 3 else depth),
+        (259, short, 1, 1),
+        (262, short, 1, photometric),
+        (273, long, 1, pixels),
+        (277, short, 1, samples),
+        (278, long, 1, len(rows)),
+        (279, long, 1, len(data)),
+        (282, fraction, 1, 14),
+        (283, fraction, 1, 14),
+        (296, short, 1, 2),
+    ]
+    table = b"".join(struct.pack("<HHII", *tag) for tag in tags)
+    count = struct.pack("<H", len(tags))
+    return b"II*\0" + struct.pack("<I", start) + extra + count + table + bytes(4) + data
+
+
+def option(name: str) -> str:
+    """The value of `--name value` or `--name=value`."""
+    for i, argument in enumerate(sys.argv):
+        if argument == name:
+            return sys.argv[i + 1]
+        if argument.startswith(name + "="):
+            return argument.split("=", 1)[1]
+    raise SystemExit(f"fake scanimage: missing {name}")
+
+
+def list_devices(state: dict) -> None:
+    fast = "SANE_CONFIG_DIR" in os.environ
+    if fast:
+        config = Path(os.environ["SANE_CONFIG_DIR"], "dll.conf").read_text()
+        assert config.split() == ["fujitsu"], config
+    else:
+        print("<html><body>Printer status: device `ready'</body></html>")
+        print("device `v4l:/dev/video0' is a Noname Example Webcam virtual device")
+        print("device `escl:http://printer.invalid:80' is a Example Printer flatbed scanner")
+    if state["found_by"] == "any" or (state["found_by"] == "full" and not fast):
+        print(f"device `{DEVICE}' is a FUJITSU ScanSnap iX500 scanner")
+
+
+def feed(sheets: list, face_up: bool, source: str) -> list[int]:
+    """Printed page numbers in the order the sensors see them."""
+    # Page 1 is on top of a face-up stack and at the bottom of a face-down one.
+    bottom_first = sheets[::-1] if face_up else sheets
+    seen = []
+    for front, back in bottom_first:
+        under, upper = (back, front) if face_up else (front, back)
+        seen += {"ADF Duplex": [under, upper], "ADF Front": [under], "ADF Back": [upper]}[source]
+    return seen
+
+
+def scan(state: dict) -> None:
+    pages = feed(state["sheets"], state["face_up"], option("--source"))
+    if not pages:
+        fail("sane_start: Document feeder out of documents", 7)
+    STATE.write_text(json.dumps({**state, "sheets": []}))
+    if state["ignore_terminate"]:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    print("scanimage: rounded value of br-x from 140 to 139.99", file=sys.stderr)
+    first = int(option("--batch-start"))
+    if option("--format") == "png" and "--ald=yes" in sys.argv:
+        os.abort()  # as scanimage 1.4.0 does
+    for i, page in enumerate(pages):
+        path = Path(option("--batch") % (first + i))
+        part = Path(f"{path}.part")
+        # Fed sideways, the two sides of a sheet turn in opposite directions, because
+        # the same edge goes in first. Odd pages are fronts.
+        needed = state["needs_turn"] if page % 2 else -state["needs_turn"] % 360
+        rows = turned(upright(page, page in state["blank"]), -needed % 360)
+        image = tiff(rows)
+        part.write_bytes(image[:20])
+        if i == state["hang_after"]:
+            time.sleep(600)
+        if i == state["jam_after"]:
+            fail("sane_start: Document feeder jammed", 6)
+        if i == state["cut_short_after"]:
+            part.unlink()
+            break
+        time.sleep(state["seconds_per_side"])
+        part.write_bytes(image)
+        part.rename(path)
+    fail("sane_start: Document feeder out of documents", 7)
+
+
+def main() -> None:
+    state = json.loads(STATE.read_text())
+    with (HOME / "calls.jsonl").open("a") as calls:
+        calls.write(json.dumps({"pid": os.getpid(), "arguments": sys.argv[1:]}) + "\n")
+    if "-L" in sys.argv:
+        list_devices(state)
+        return
+
+    # Without -d the real one may open a webcam.
+    assert option("-d") == DEVICE
+    # Like the real scanner, only one process can have it open.
+    lock = (HOME / "lock").open("w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fail(f"open of device {DEVICE} failed: Invalid argument", 1)
+    if state["fail_opens"]:
+        state["fail_opens"] -= 1
+        STATE.write_text(json.dumps(state))
+        fail(f"open of device {DEVICE} failed: Invalid argument", 1)
+
+    if "-A" in sys.argv:
+        # Each read uses up one entry, and the last one repeats.
+        pressed = state["button"][0]
+        if len(state["button"]) > 1:
+            STATE.write_text(json.dumps({**state, "button": state["button"][1:]}))
+        print(f"    --page-loaded[=(yes|no)] [{'yes' if state['sheets'] else 'no'}] [hardware]")
+        print(f"    --scan[=(yes|no)] [{'yes' if pressed else 'no'}] [hardware]")
+        return
+    scan(state)
+
+
+main()
